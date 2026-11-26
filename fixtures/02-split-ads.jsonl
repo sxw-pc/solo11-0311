@@ -1,0 +1,13 @@
+{"receipt":"new-lease","lane":"leases","verb":"propose","data":{"realm":"harbors","region":"east","service":"lantern","owner":"survey","epoch":2,"start":0,"end":90}}
+{"receipt":"new-to-north","lane":"regional","verb":"exchange","data":{"realm":"harbors","source":"east","destination":"north","facts":["new-lease"]}}
+{"receipt":"new-vote-east","lane":"leases","verb":"vote","data":{"realm":"harbors","region":"east","proposal":"new-lease"}}
+{"receipt":"new-vote-north","lane":"leases","verb":"vote","data":{"realm":"harbors","region":"north","proposal":"new-lease"}}
+{"receipt":"new-north-east","lane":"regional","verb":"exchange","data":{"realm":"harbors","source":"north","destination":"east","facts":["new-vote-north"]}}
+{"receipt":"new-east-west","lane":"regional","verb":"exchange","data":{"realm":"harbors","source":"east","destination":"west","facts":["new-vote-north","new-vote-east","new-lease"]}}
+{"receipt":"dock-east","lane":"regional","verb":"announce","data":{"realm":"harbors","region":"east","service":"lantern","slot":"beacon","lease":"new-lease","owner":"survey","address":"east-lighthouse","aliases":["signal","watch"],"weight":50}}
+{"receipt":"dock-west","lane":"regional","verb":"announce","data":{"realm":"harbors","region":"west","service":"lantern","slot":"beacon","lease":"new-lease","owner":"survey","address":"west-lighthouse","aliases":["watch","signal"],"weight":50}}
+{"receipt":"single-public","lane":"catalog","verb":"reconcile","data":{"realm":"harbors","observer":"east","contract":"national","consumer":"dispatch"}}
+{"receipt":"split-ads","lane":"regional","verb":"exchange","data":{"realm":"harbors","source":"west","destination":"east","facts":["dock-west"]}}
+{"receipt":"unified-split","lane":"catalog","verb":"reconcile","data":{"realm":"harbors","observer":"east","contract":"national","consumer":"dispatch"}}
+{"receipt":"scoped-split","lane":"catalog","verb":"reconcile","data":{"realm":"harbors","observer":"east","contract":"harbor-only","consumer":"dispatch"}}
+{"receipt":"east-signal","lane":"catalog","verb":"lookup","data":{"realm":"harbors","observer":"east","contract":"harbor-only","consumer":"dispatch","alias":"signal@east"}}
