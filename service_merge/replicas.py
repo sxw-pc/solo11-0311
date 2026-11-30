@@ -75,9 +75,27 @@ def replicate(db, event, realm, source, destination, facts=None, limit=128):
     db.executemany("INSERT INTO knowledge VALUES (?,?,?)", ((realm, destination, f) for f in imported))
     replica_view.update((f, origin_view[f]) for f in imported)
     gaps = missing_ancestor(replica_view, replica_view)
+    shared = share_foreign_credentials(db, realm, source, destination)
     db.execute("INSERT INTO exchange_receipts VALUES (?,?,?,?,?,?)",
                (event, realm, source, destination, packed(imported), packed(gaps)))
-    return {"status": "exchanged", "imported": imported, "causal_gaps": gaps}
+    return {"status": "exchanged", "imported": imported, "causal_gaps": gaps, "shared": shared}
+
+
+def share_foreign_credentials(db, realm, source, destination):
+    """Propagate cross-realm credential evidence between same-realm replicas."""
+    shared = {"delegations": [], "indorsements": [], "guarantees": []}
+    for table, column in (("delegations", "delegation"), ("indorsements", "indorsement"),
+                          ("guarantees", "guarantee")):
+        knowledge = f"{table.removesuffix('s')}_knowledge"
+        rows = db.execute(f"""SELECT c.id FROM {table} c
+                           JOIN {knowledge} k ON k.{column}=c.id
+                           WHERE k.realm=? AND k.region=?""", (realm, source)).fetchall()
+        for (row_id,) in rows:
+            cursor = db.execute(f"INSERT OR IGNORE INTO {knowledge} VALUES (?,?,?,?)",
+                                (realm, destination, row_id, f"share:{source}"))
+            if cursor.rowcount:
+                shared[table].append(row_id)
+    return shared
 
 
 def frontier(db, event, realm, observer):

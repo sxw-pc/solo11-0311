@@ -21,7 +21,18 @@ python -B -m service_merge --db harbor.sqlite catalog lookup check-signal '{"rea
 | --- | --- | --- |
 | `leases` | `realm`, `propose`, `vote`, `advance`, `check` | 区域成员、逻辑时钟、租约提案与区域证词 |
 | `regional` | `announce`, `withdraw`, `witness`, `exchange`, `frontier`, `inspect` | 广告分支、指明适用对象的墓碑、区域见证、各副本已见证据和传播回执 |
-| `catalog` | `charter`, `reconcile`, `lookup` | 独立发布约定、每观察区的封存目录版本与别名索引 |
+| `foreign` | `delegate`, `indorse`, `guarantee`, 对应 `relay-*` 与 `revoke-*` | 跨 realm 委托、目标 indorsement、固定绑定担保及其观察者知识和撤销围栏 |
+| `catalog` | `charter`, `reconcile`, `lookup`, `approve-binding` | 独立发布约定、每观察区的封存目录版本、本地与跨 realm 别名索引、消费者绑定合同 |
+
+## 跨 realm 别名委托
+
+调用方用一个 realm 的别名访问另一个 realm 的服务时，本地目录里存在目标广告并不代表源 realm 有权借用它。跨 realm 解析需要双边授权：源别名所有者用 `delegate` 登记委托，目标服务所有者用 `indorse` 发布绑定目标规范身份、委托范围和有效期的授权。源 realm 的租约票不能代替目标 realm 的授权，任何一半缺失，`lookup` 都返回 `unprovable` 而不是可调用地址。
+
+所有跨 realm 凭证都只在签发它的 realm 本地登记；`relay-*` 把目标证据合成进消费 realm 观察者的知识集，全过程不访问网络。观察者的解析只读取它实际持有的证据——共享数据库里它没收到的全局行不算已知，目标证据缺失时返回不可证明。每张已发布目录版本只封存当时可见的委托描述符；每次 `lookup` 都按当前证据重新走链，历史版本保留当时依据，但旧的成功回执不会被当作当前授权。
+
+消费者用 `approve-binding` 在两种合法合同中二选一。`live` 合同逐次追踪当前可证明的目标；`fixed` 合同依赖目标所有者用 `guarantee` 出具的独立持续服务承诺和可传播强制撤销围栏，在担保窗口内返回固定的旧目标身份，而不是缓存旧目录。同一固定绑定仍受目标担保、而目标当前广告已合法更新时，活委托返回新目标，固定绑定在担保期内仍返回旧目标；两者的身份稳定性与新鲜性承诺不同。
+
+转委托沿链逐跳收窄范围和期限，最多三跳；循环、超深或任一跳撤销都不能被路径缓存绕过。A realm 别名指向 B realm、B 又把同名别名转回 A 时，即使两边都有合法广告，解析也在结构上终止为 `delegation_cycle`。`advertisements` 中登记的目标授权、委托或担保撤销变化会驱动 `catalog` 下一次解析的可调用身份变化；源广告未改而目标授权失效时同样停止返回可调用地址。
 
 ## 所有权和副本视角
 

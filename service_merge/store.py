@@ -27,6 +27,16 @@ def labels(value, limit=32):
     return result
 
 
+QUALIFIED = re.compile(r"[a-z][a-z0-9-]{0,63}(?:@[a-z][a-z0-9-]{0,63})?\Z")
+
+
+def credential_id(value):
+    """A local receipt label or a relayed copy shaped ``<label>@<realm>``."""
+    if not isinstance(value, str) or not QUALIFIED.fullmatch(value):
+        raise LedgerError(f"invalid credential identifier {value!r}")
+    return value
+
+
 def tick(value, lower=0, upper=10**12):
     if type(value) is not int or not lower <= value <= upper:
         raise LedgerError(f"integer must be within [{lower}, {upper}]")
@@ -78,17 +88,69 @@ CREATE TABLE IF NOT EXISTS commands (
 );
 """
 
+FOREIGN_SCHEMA = """
+CREATE TABLE IF NOT EXISTS delegations (
+    id TEXT PRIMARY KEY, realm TEXT NOT NULL REFERENCES windows(id), alias TEXT NOT NULL,
+    service TEXT NOT NULL, slot TEXT NOT NULL, lease TEXT NOT NULL, owner TEXT NOT NULL,
+    target_realm TEXT NOT NULL REFERENCES windows(id), target_alias TEXT NOT NULL,
+    scope TEXT NOT NULL, not_before INTEGER NOT NULL, not_after INTEGER NOT NULL,
+    revoked INTEGER NOT NULL, relayed INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_delegation ON delegations(realm,alias) WHERE revoked=0 AND relayed=0;
+CREATE TABLE IF NOT EXISTS indorsements (
+    id TEXT PRIMARY KEY, realm TEXT NOT NULL REFERENCES windows(id), source_realm TEXT NOT NULL,
+    source_alias TEXT NOT NULL, service TEXT NOT NULL, slot TEXT NOT NULL, lease TEXT NOT NULL,
+    owner TEXT NOT NULL, scope TEXT NOT NULL, not_before INTEGER NOT NULL, not_after INTEGER NOT NULL,
+    revoked INTEGER NOT NULL, relayed INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_indorsement
+    ON indorsements(realm,source_realm,source_alias) WHERE revoked=0 AND relayed=0;
+CREATE TABLE IF NOT EXISTS guarantees (
+    id TEXT PRIMARY KEY, realm TEXT NOT NULL REFERENCES windows(id), indorsement TEXT NOT NULL,
+    source_realm TEXT NOT NULL, source_alias TEXT NOT NULL, target_realm TEXT NOT NULL,
+    target_service TEXT NOT NULL, target_slot TEXT NOT NULL, lease TEXT NOT NULL, owner TEXT NOT NULL,
+    scope TEXT NOT NULL, not_before INTEGER NOT NULL, not_after INTEGER NOT NULL,
+    revoked INTEGER NOT NULL, relayed INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS active_guarantee ON guarantees(realm,indorsement) WHERE revoked=0 AND relayed=0;
+CREATE TABLE IF NOT EXISTS delegation_knowledge (
+    realm TEXT NOT NULL, region TEXT NOT NULL, delegation TEXT NOT NULL REFERENCES delegations(id),
+    receipt TEXT NOT NULL, PRIMARY KEY(realm,region,delegation)
+);
+CREATE TABLE IF NOT EXISTS indorsement_knowledge (
+    realm TEXT NOT NULL, region TEXT NOT NULL, indorsement TEXT NOT NULL REFERENCES indorsements(id),
+    receipt TEXT NOT NULL, PRIMARY KEY(realm,region,indorsement)
+);
+CREATE TABLE IF NOT EXISTS guarantee_knowledge (
+    realm TEXT NOT NULL, region TEXT NOT NULL, guarantee TEXT NOT NULL REFERENCES guarantees(id),
+    receipt TEXT NOT NULL, PRIMARY KEY(realm,region,guarantee)
+);
+CREATE TABLE IF NOT EXISTS foreign_bindings (
+    realm TEXT NOT NULL, consumer TEXT NOT NULL, delegation TEXT NOT NULL, mode TEXT NOT NULL,
+    guarantee TEXT, PRIMARY KEY(realm,consumer,delegation,mode)
+);
+CREATE TABLE IF NOT EXISTS foreign_alias_index (
+    realm TEXT NOT NULL, observer TEXT NOT NULL, charter TEXT NOT NULL, revision INTEGER NOT NULL,
+    alias TEXT NOT NULL, descriptor TEXT NOT NULL,
+    PRIMARY KEY(realm,observer,charter,revision,alias),
+    FOREIGN KEY(realm,observer,charter,revision) REFERENCES editions(realm,observer,charter,revision)
+);
+"""
+
 
 def open_ledger(path):
     db = sqlite3.connect(path, isolation_level=None, timeout=12)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1):
+    if version not in (0, 1, 2):
         db.close()
         raise LedgerError(f"unsupported ledger schema {version}")
     if version == 0:
         db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
+        version = 1
+    if version == 1:
+        db.executescript("BEGIN IMMEDIATE;\n" + FOREIGN_SCHEMA + "\nPRAGMA user_version=2; COMMIT;")
     return db
 
 
