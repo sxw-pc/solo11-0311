@@ -1,7 +1,7 @@
 from collections import defaultdict
 
 from .replicas import add_fact, visible
-from .store import LedgerError, first, label, labels, packed, tick, window
+from .store import LedgerError, digest, first, label, labels, packed, tick, window
 
 
 def create_realm(db, event, realm, regions):
@@ -93,3 +93,174 @@ def authorizes(view, charter, service, lease, owner):
     label(owner)
     result = verdict(view, service, charter["moment"], charter["quorum"])
     return result["status"] == "owned" and (result["lease"], result["owner"]) == (lease, owner)
+
+
+# ---------------------------------------------------------------------------
+# Service coalescence governance.
+#
+# A coalescence joins two distinct service identities (the *sources*) into one
+# target identity.  The target earns its own exclusive lease; tickets issued
+# for the two source services are collected separately, by service, and can
+# never be pooled into a target majority.  Both current lawful owners and every
+# affected consumer must independently approve the exact same plan.  All of
+# this evidence is synthesised locally from facts the observer actually knows.
+# ---------------------------------------------------------------------------
+
+PLAN_MODES = ("assume", "new")
+
+
+def merge_plan(db, event, realm, region, plan, sources, target, mode, consumers):
+    window(db, realm, region)
+    label(plan)
+    source_set = labels(sources, 2)
+    if len(source_set) != 2:
+        raise LedgerError("coalescence needs exactly two distinct source services")
+    label(target)
+    if mode not in PLAN_MODES:
+        raise LedgerError("coalescence mode must be 'assume' or 'new'")
+    if mode == "assume" and target not in source_set:
+        raise LedgerError("an 'assume' plan keeps one source identity as the target")
+    if mode == "new" and target in source_set:
+        raise LedgerError("a 'new' plan must introduce a fresh target identity")
+    consumer_set = labels(consumers, 16)
+    if not consumer_set:
+        raise LedgerError("a coalescence must name the affected consumers")
+    if first(db, "SELECT 1 FROM facts WHERE id=? AND kind='merge-plan'", plan):
+        return {"status": "plan_immutable"}
+    body = {"sources": source_set, "target": target, "mode": mode, "consumers": consumer_set,
+            "digest": digest({"sources": source_set, "target": target, "mode": mode,
+                              "consumers": consumer_set})}
+    return {"status": "merge_planned", **add_fact(db, event, realm, region, "merge-plan", target, body)}
+
+
+def plan_fact(view, plan):
+    label(plan)
+    found = view.get(plan)
+    if found is None or found["kind"] != "merge-plan":
+        return None
+    return found
+
+
+def owner_approval(db, event, realm, region, plan, service, lease, owner):
+    window(db, realm, region)
+    view = visible(db, realm, region)
+    planned = plan_fact(view, plan)
+    if planned is None:
+        return {"status": "plan_unseen"}
+    if service not in planned["body"]["sources"]:
+        return {"status": "not_a_coalescence_source", "service": service}
+    charter = window(db, realm)
+    if not authorizes(view, charter, service, lease, owner):
+        return {"status": "lease_not_authorized"}
+    if any(f["kind"] == "merge-owner-approval" and f["body"]["plan"] == plan
+           and f["body"]["service"] == service for f in view.values()):
+        return {"status": "duplicate_owner_approval"}
+    body = {"plan": plan, "service": service, "lease": lease, "owner": owner}
+    return {"status": "owner_approved",
+            **add_fact(db, event, realm, region, "merge-owner-approval", planned["body"]["target"], body)}
+
+
+def consumer_approval(db, event, realm, region, plan, consumer, contract):
+    window(db, realm, region)
+    view = visible(db, realm, region)
+    planned = plan_fact(view, plan)
+    if planned is None:
+        return {"status": "plan_unseen"}
+    if consumer not in planned["body"]["consumers"]:
+        return {"status": "consumer_not_affected", "consumer": consumer}
+    agreement = first(db, "SELECT * FROM charters WHERE realm=? AND id=?", realm, label(contract))
+    if agreement is None or agreement["consumer"] != consumer:
+        return {"status": "consumer_contract_missing"}
+    if any(f["kind"] == "merge-consumer-approval" and f["body"]["plan"] == plan
+           and f["body"]["consumer"] == consumer for f in view.values()):
+        return {"status": "duplicate_consumer_approval"}
+    body = {"plan": plan, "consumer": consumer, "contract": contract}
+    return {"status": "consumer_approved",
+            **add_fact(db, event, realm, region, "merge-consumer-approval", planned["body"]["target"], body)}
+
+
+def _owner_approvals(view, planned):
+    body = planned["body"]
+    granted = {}
+    for fact in view.values():
+        if fact["kind"] != "merge-owner-approval" or fact["body"]["plan"] != planned["id"]:
+            continue
+        entry = fact["body"]
+        if entry["service"] in body["sources"]:
+            granted[entry["service"]] = (entry["lease"], entry["owner"], fact["id"])
+    return granted
+
+
+def _consumer_approvals(view, planned):
+    return {fact["body"]["consumer"]: fact["id"] for fact in view.values()
+            if fact["kind"] == "merge-consumer-approval" and fact["body"]["plan"] == planned["id"]
+            and fact["body"]["consumer"] in planned["body"]["consumers"]}
+
+
+def assert_tickets_are_service_local(view):
+    """Hard invariant: every endorsement cites a proposal of its own service.
+
+    Lease tickets belong to exactly one service.  This guards the structural
+    rule that the two sources' correct majorities cannot be counted together as
+    a target majority, and that neither source may surrender the other's right.
+    """
+    proposals = {f["id"]: f for f in view.values() if f["kind"] == "lease"}
+    foreign = sorted(vote["id"] for vote in view.values()
+                     if vote["kind"] == "vote"
+                     and vote["body"]["lease"] in proposals
+                     and proposals[vote["body"]["lease"]]["service"] != vote["service"])
+    if foreign:
+        raise LedgerError(f"cross-service lease ticket pooling: {foreign}")
+
+
+def coalescence_grant(view, charter, plan, target_lease, target_owner):
+    """Verify the independent authority behind a coalescence target.
+
+    Returns a detail dict whose ``status`` is ``granted`` only when:
+      * the plan is known and immutable;
+      * every source has a current lawful owner verdict and a matching local
+        owner approval (each approval bound to that source's own lease);
+      * every affected consumer approved the exact plan;
+      * the target itself holds an exclusive lease for ``target_lease``/owner,
+        derived solely from target-service tickets -- never pooled source votes.
+    """
+    assert_tickets_are_service_local(view)
+    planned = plan_fact(view, plan)
+    if planned is None:
+        return {"status": "plan_unseen"}
+    body = planned["body"]
+    detail = {"plan": plan, "sources": body["sources"], "target": body["target"], "mode": body["mode"]}
+    owner_ok = _owner_approvals(view, planned)
+    source_verdicts = {}
+    for source in body["sources"]:
+        source_verdicts[source] = verdict(view, source, charter["moment"], charter["quorum"])
+        approval = owner_ok.get(source)
+        verdict_now = source_verdicts[source]
+        if verdict_now["status"] != "owned":
+            return {**detail, "status": "source_ownership_missing", "service": source,
+                    "source_verdicts": source_verdicts}
+        if approval is None or (approval[0], approval[1]) != (verdict_now["lease"], verdict_now["owner"]):
+            return {**detail, "status": "owner_approval_missing", "service": source,
+                    "source_verdicts": source_verdicts}
+    consumer_ok = _consumer_approvals(view, planned)
+    missing_consumers = sorted(set(body["consumers"]) - consumer_ok.keys())
+    if missing_consumers:
+        return {**detail, "status": "consumer_approval_missing", "consumers": missing_consumers,
+                "source_verdicts": source_verdicts}
+    target = body["target"]
+    target_verdict = verdict(view, target, charter["moment"], charter["quorum"])
+    if target_verdict.get("status") != "owned":
+        return {**detail, "status": "target_authority_missing", "target_verdict": target_verdict,
+                "source_verdicts": source_verdicts}
+    if (target_verdict["lease"], target_verdict["owner"]) != (label(target_lease), label(target_owner)):
+        return {**detail, "status": "target_authority_mismatch", "target_verdict": target_verdict,
+                "source_verdicts": source_verdicts}
+    return {**detail, "status": "granted", "lease": target_verdict["lease"], "owner": target_verdict["owner"],
+            "owner_approvals": sorted(owner_ok[s][2] for s in body["sources"]),
+            "consumer_approvals": sorted(consumer_ok.values()),
+            "source_verdicts": source_verdicts, "target_verdict": target_verdict}
+
+
+def grant(db, event, realm, observer, plan, target_lease, target_owner):
+    charter = window(db, realm, observer)
+    return coalescence_grant(visible(db, realm, observer), charter, plan, target_lease, target_owner)

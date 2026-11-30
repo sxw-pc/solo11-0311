@@ -38,6 +38,20 @@ def dependencies(fact):
             return [body["lease"], *body["targets"]]
         case "witness":
             return [body["tomb"]]
+        # Coalescence governance keeps every grant, source closure and adoption
+        # reachable through the same causal-graph machinery as ordinary facts.
+        case "merge-plan":
+            return []
+        case "merge-owner-approval":
+            return [body["plan"], body["lease"]]
+        case "merge-consumer-approval":
+            return [body["plan"]]
+        case "merge-attest":
+            return [body["plan"], *body["proofs"]]
+        case "merge-ad":
+            return [body["lease"], body["plan"], *body["attestations"], *body["parents"]]
+        case "merge-adopt":
+            return [body["plan"]]
         case _:
             return []
 

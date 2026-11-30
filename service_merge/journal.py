@@ -14,7 +14,11 @@ LANES = {
     "regional": {"announce": advertisements.advertisement, "withdraw": advertisements.withdraw,
                  "witness": advertisements.witness, "inspect": advertisements.inspect,
                  "exchange": replicas.replicate, "frontier": replicas.frontier},
-    "catalog": {"charter": catalog.charter, "reconcile": catalog.reconcile, "lookup": catalog.lookup},
+    "catalog": {"charter": catalog.charter, "reconcile": catalog.reconcile, "lookup": catalog.lookup,
+                "route": catalog.route, "adopt": catalog.adopt},
+    "coalesce": {"plan": leases.merge_plan, "owner": leases.owner_approval,
+                 "consumer": leases.consumer_approval, "grant": leases.grant,
+                 "attest": advertisements.attest, "publish": advertisements.merge_advertisement},
 }
 
 
