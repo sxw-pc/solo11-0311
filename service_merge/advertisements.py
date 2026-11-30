@@ -37,7 +37,8 @@ def prepare(db, realm, region, service, lease, owner, slot):
     charter = window(db, realm, region)
     label(slot)
     view = replicas.visible(db, realm, region, label(service))
-    return charter, view, leases.authorizes(view, charter, service, lease, owner)
+    granted = leases.authorizes_proven(db, realm, region, label(service), lease, owner)
+    return charter, view, granted
 
 
 def coverage(view, slot):
@@ -123,8 +124,10 @@ def witness(db, event, realm, region, tomb):
 def inspect(db, event, realm, observer, service, slot):
     charter = window(db, realm, observer)
     view = replicas.visible(db, realm, observer, label(service))
-    return resolve_slot(view, label(slot), leases.verdict(view, service, charter["moment"], charter["quorum"]),
-                        charter["quorum"])
+    authority = leases.prove_authority(db, realm, observer, label(service),
+                                       charter["moment"], charter["quorum"])
+    authority = {key: value for key, value in authority.items() if key != "proof"}
+    return resolve_slot(view, label(slot), authority, charter["quorum"])
 
 
 def resolve_slot(view, slot, authority, quorum):

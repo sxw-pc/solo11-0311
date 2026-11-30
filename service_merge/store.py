@@ -76,6 +76,37 @@ CREATE TABLE IF NOT EXISTS alias_index (
 CREATE TABLE IF NOT EXISTS commands (
     position INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, raw TEXT NOT NULL, result TEXT NOT NULL
 );
+-- Incremental authority evidence: derived qualification facts maintained atomically from the
+-- raw history. Every row is independently recomputable from the facts/knowledge tables.
+CREATE TABLE IF NOT EXISTS auth_summary (
+    realm TEXT NOT NULL, observer TEXT NOT NULL, service TEXT NOT NULL,
+    incorporated_count INTEGER NOT NULL, fact_digest TEXT NOT NULL,
+    peak_epoch INTEGER NOT NULL, fence_epoch INTEGER NOT NULL, row_digest TEXT NOT NULL,
+    PRIMARY KEY(realm,observer,service)
+);
+CREATE TABLE IF NOT EXISTS auth_incorporated (
+    realm TEXT NOT NULL, observer TEXT NOT NULL, service TEXT NOT NULL, fact TEXT NOT NULL,
+    PRIMARY KEY(realm,observer,service,fact)
+);
+CREATE TABLE IF NOT EXISTS auth_proposals (
+    realm TEXT NOT NULL, observer TEXT NOT NULL, service TEXT NOT NULL, lease TEXT NOT NULL,
+    epoch INTEGER NOT NULL, body TEXT NOT NULL, signers TEXT NOT NULL, vote_facts TEXT NOT NULL,
+    PRIMARY KEY(realm,observer,service,lease)
+);
+CREATE INDEX IF NOT EXISTS auth_proposal_epoch ON auth_proposals(realm,observer,service,epoch);
+CREATE TABLE IF NOT EXISTS auth_choices (
+    realm TEXT NOT NULL, observer TEXT NOT NULL, service TEXT NOT NULL,
+    epoch INTEGER NOT NULL, signer TEXT NOT NULL, leases TEXT NOT NULL,
+    PRIMARY KEY(realm,observer,service,epoch,signer)
+);
+CREATE TABLE IF NOT EXISTS auth_gaps (
+    realm TEXT NOT NULL, observer TEXT NOT NULL, service TEXT NOT NULL, lease TEXT NOT NULL,
+    vote_facts TEXT NOT NULL, PRIMARY KEY(realm,observer,service,lease)
+);
+CREATE TABLE IF NOT EXISTS auth_epochs (
+    realm TEXT NOT NULL, observer TEXT NOT NULL, service TEXT NOT NULL, epoch INTEGER NOT NULL,
+    majority TEXT NOT NULL, PRIMARY KEY(realm,observer,service,epoch)
+);
 """
 
 
@@ -84,11 +115,13 @@ def open_ledger(path):
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1):
+    if version not in (0, 1, 2):
         db.close()
         raise LedgerError(f"unsupported ledger schema {version}")
     if version == 0:
-        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
+        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=2; COMMIT;")
+    elif version == 1:
+        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=2; COMMIT;")
     return db
 
 

@@ -9,6 +9,11 @@ def add_fact(db, event, realm, origin, kind, service, body):
     db.execute("INSERT INTO facts VALUES (?,?,?,?,?,?,?)",
                (event, realm, origin, ordinal, kind, service, packed(body)))
     db.execute("INSERT INTO knowledge VALUES (?,?,?)", (realm, origin, event))
+    # The origin observer's incremental authority proof is maintained in the same transaction as
+    # the raw fact, so a later check never sees raw text without its derived qualification facts.
+    if kind in ("lease", "vote"):
+        from .leases import maintain_authority_index
+        maintain_authority_index(db, realm, origin, service, [event])
     return {"fact": event, "dot": [origin, ordinal]}
 
 
@@ -74,6 +79,15 @@ def replicate(db, event, realm, source, destination, facts=None, limit=128):
     imported = [f for f in selected if f not in replica_view]
     db.executemany("INSERT INTO knowledge VALUES (?,?,?)", ((realm, destination, f) for f in imported))
     replica_view.update((f, origin_view[f]) for f in imported)
+    # Late endorsements and back-filled proposals reach the destination here; fold them into the
+    # destination's incremental authority proof inside the same exchange transaction.
+    authority_facts = sorted(f for f in imported if origin_view[f]["kind"] in ("lease", "vote"))
+    services = sorted({origin_view[f]["service"] for f in authority_facts})
+    from .leases import maintain_authority_index
+    for service in services:
+        maintain_authority_index(
+            db, realm, destination, service,
+            [f for f in authority_facts if origin_view[f]["service"] == service])
     gaps = missing_ancestor(replica_view, replica_view)
     db.execute("INSERT INTO exchange_receipts VALUES (?,?,?,?,?,?)",
                (event, realm, source, destination, packed(imported), packed(gaps)))
