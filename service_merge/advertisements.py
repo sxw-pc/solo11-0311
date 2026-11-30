@@ -34,7 +34,7 @@ def witnesses(view, tombs):
 
 
 def prepare(db, realm, region, service, lease, owner, slot):
-    charter = window(db, realm, region)
+    charter = leases.configuration(db, realm, region)
     label(slot)
     view = replicas.visible(db, realm, region, label(service))
     return charter, view, leases.authorizes(view, charter, service, lease, owner)
@@ -60,27 +60,36 @@ def advertisement(db, event, realm, region, service, slot, lease, owner, address
     if set(old) - ads.keys():
         return {"status": "unknown_parent"}
     frontier = heads(view, tombs)
+    recorded = {key: info for key, info in charter["tombs"].get(service, {}).items()
+                if info["slot"] == slot}
+    # The takeover record pins the tombstone frontier even where this region
+    # has not received the old tombs yet, so a fresh majority cannot republish
+    # a withdrawn service behind an incomplete view.
+    required = sorted(set(frontier) | {key for key in recorded if key not in tombs})
     inherited = set().union(*(set(ads[parent]["body"]["fences"]) for parent in old))
     proofs = []
     if restore is None:
-        if frontier.keys() - inherited:
-            return {"status": "reinstatement_required", "tombstones": sorted(frontier)}
+        if set(required) - inherited:
+            return {"status": "reinstatement_required", "tombstones": required}
     else:
         restored = set(labels(restore))
-        if not restored or restored != frontier.keys():
-            return {"status": "wrong_tombstone_frontier", "expected": sorted(frontier)}
+        if not restored or restored != set(required):
+            return {"status": "wrong_tombstone_frontier", "expected": required}
         current_ads = {key: ad for key, ad in ads.items() if ad["body"]["lease"] == lease}
         acknowledged = ancestry(view, old)
-        targeted = ancestry(view, [target for fact in frontier.values() for target in fact["body"]["targets"]])
+        targeted = ancestry(view, [target for key in required if key in frontier
+                                   for target in frontier[key]["body"]["targets"]])
         competing = sorted(heads(view, current_ads).keys() - acknowledged - targeted)
-        if any(frontier.keys() - set(ads[key]["body"]["fences"]) for key in competing):
+        if any(set(required) - set(ads[key]["body"]["fences"]) for key in competing):
             return {"status": "unresolved_withdrawal_conflict", "uncovered": competing}
-        signed = witnesses(view, frontier)
-        short = sorted(tomb for tomb, signers in signed.items() if len(signers) < charter["quorum"])
+        signed = witnesses(view, required)
+        need = {key: recorded[key]["quorum"] if key in recorded else charter["quorum"]
+                for key in required}
+        short = sorted(key for key in required if len(signed[key]) < need[key])
         if short:
             return {"status": "retirement_unconfirmed", "tombstones": short}
-        for tomb in signed:
-            proofs.extend(signed[tomb][region] for region in sorted(signed[tomb])[:charter["quorum"]])
+        for tomb in required:
+            proofs.extend(signed[tomb][region] for region in sorted(signed[tomb])[:need[tomb]])
         inherited.update(ancestry(view, restored) & tombs.keys())
     body = {"slot": slot, "lease": lease, "parents": sorted(old), "payload": payload,
             "fences": sorted(inherited), "proofs": sorted(proofs)}
@@ -121,24 +130,34 @@ def witness(db, event, realm, region, tomb):
 
 
 def inspect(db, event, realm, observer, service, slot):
-    charter = window(db, realm, observer)
+    charter = leases.configuration(db, realm, observer)
     view = replicas.visible(db, realm, observer, label(service))
-    return resolve_slot(view, label(slot), leases.verdict(view, service, charter["moment"], charter["quorum"]),
-                        charter["quorum"])
+    return resolve_slot(view, label(slot), leases.verdict(view, service, charter), charter["quorum"],
+                        charter["tombs"].get(service, {}))
 
 
-def resolve_slot(view, slot, authority, quorum):
+def resolve_slot(view, slot, authority, quorum, recorded=None):
     tombs, ads, gaps = coverage(view, slot)
     if gaps:
         return {"status": "causal_gap", "missing": gaps, "candidates": []}
+    recorded = {key: info for key, info in (recorded or {}).items() if info["slot"] == slot}
     frontier = heads(view, tombs)
     signed = witnesses(view, frontier)
+    for key, info in recorded.items():
+        if key in tombs and key not in frontier:
+            continue  # settled by a later in-view tombstone
+        if key not in tombs:
+            frontier[key] = None  # attested at takeover, fact not in this view
+        attested = {region: "attested" for region in info["witnesses"]}
+        attested.update(signed.get(key, {}))
+        signed[key] = attested
     common = {"tombstones": {tomb: sorted(signers) for tomb, signers in signed.items()}, "candidates": []}
     if authority["status"] != "owned":
         return {**common, "status": "ownership_blocked"}
     relevant = {key: ad for key, ad in ads.items() if ad["body"]["lease"] == authority["lease"]}
     superior = heads(view, relevant)
-    covered_ad_ids = {tomb: ancestry(view, f["body"]["targets"]) & ads.keys() for tomb, f in frontier.items()}
+    covered_ad_ids = {tomb: (ancestry(view, fact["body"]["targets"]) & ads.keys() if fact else set())
+                      for tomb, fact in frontier.items()}
     ready, disputed = [], []
     for key, ad in superior.items():
         pending = frontier.keys() - set(ad["body"]["fences"])
@@ -151,6 +170,7 @@ def resolve_slot(view, slot, authority, quorum):
     if ready:
         return {**common, "status": "live", "candidates": ready}
     if frontier:
-        finished = all(len(signers) >= quorum for signers in signed.values())
+        finished = all(len(signed[tomb]) >= (recorded[tomb]["quorum"] if tomb in recorded else quorum)
+                       for tomb in frontier)
         return {**common, "status": "retired" if finished else "withdrawal_unconfirmed"}
     return {**common, "status": "unadvertised"}

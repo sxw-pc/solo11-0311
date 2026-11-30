@@ -10,7 +10,8 @@ from .store import LedgerError, atomic, first, label, open_ledger, packed, state
 
 LANES = {
     "leases": {"realm": leases.create_realm, "advance": leases.advance, "propose": leases.propose,
-               "vote": leases.vote, "check": leases.check},
+               "vote": leases.vote, "check": leases.check, "reconfigure": leases.reconfigure,
+               "assent": leases.assent, "takeover": leases.takeover},
     "regional": {"announce": advertisements.advertisement, "withdraw": advertisements.withdraw,
                  "witness": advertisements.witness, "inspect": advertisements.inspect,
                  "exchange": replicas.replicate, "frontier": replicas.frontier},

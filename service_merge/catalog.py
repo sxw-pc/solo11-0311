@@ -64,16 +64,18 @@ def materialize(db, realm, observer, membership, contract):
     known = replicas.visible(db, realm, observer)
     services = defaultdict(dict)
     for key, fact in known.items():
-        services[fact["service"]][key] = fact
+        if fact["service"] != leases.MEMBERSHIP:
+            services[fact["service"]][key] = fact
     directory, records, indexed = {}, [], defaultdict(set)
     allowed = set(json.loads(contract["regions"]))
     for service in sorted(services):
         view = services[service]
-        authority = leases.verdict(view, service, membership["moment"], membership["quorum"])
+        authority = leases.verdict(view, service, membership)
         slots = sorted({f["body"]["slot"] for f in view.values() if f["kind"] in ("ad", "tomb")})
         decisions = {}
         for slot in slots:
-            result = advertisements.resolve_slot(view, slot, authority, membership["quorum"])
+            result = advertisements.resolve_slot(view, slot, authority, membership["quorum"],
+                                                 membership["tombs"].get(service, {}))
             published, decisions[slot] = merge_slot(realm, service, slot, result, contract["mode"],
                                                      allowed)
             for item in published:
@@ -88,7 +90,7 @@ def materialize(db, realm, observer, membership, contract):
 
 
 def reconcile(db, event, realm, observer, contract, consumer):
-    membership = window(db, realm, observer)
+    membership = leases.configuration(db, realm, observer)
     agreement = edition_contract(db, realm, contract, consumer)
     if agreement is None:
         return {"status": "consumer_mismatch"}

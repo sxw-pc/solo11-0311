@@ -32,6 +32,8 @@ def dependencies(fact):
     match kind:
         case "vote":
             return [body["lease"]]
+        case "assent":
+            return [body["config"]]
         case "ad":
             return [body["lease"], *body["parents"], *body["proofs"]]
         case "tomb":

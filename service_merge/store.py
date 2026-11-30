@@ -73,9 +73,26 @@ CREATE TABLE IF NOT EXISTS alias_index (
     alias TEXT NOT NULL, candidates TEXT NOT NULL, PRIMARY KEY(realm,observer,charter,revision,alias),
     FOREIGN KEY(realm,observer,charter,revision) REFERENCES editions(realm,observer,charter,revision)
 );
+CREATE TABLE IF NOT EXISTS configs (
+    realm TEXT NOT NULL REFERENCES windows(id), generation INTEGER NOT NULL,
+    regions TEXT NOT NULL, quorum INTEGER NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
+    fence TEXT NOT NULL, carry TEXT NOT NULL, tombs TEXT NOT NULL, proposal TEXT,
+    PRIMARY KEY(realm,generation)
+);
 CREATE TABLE IF NOT EXISTS commands (
     position INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, raw TEXT NOT NULL, result TEXT NOT NULL
 );
+"""
+
+MIGRATION_2 = """
+CREATE TABLE IF NOT EXISTS configs (
+    realm TEXT NOT NULL REFERENCES windows(id), generation INTEGER NOT NULL,
+    regions TEXT NOT NULL, quorum INTEGER NOT NULL, mode TEXT NOT NULL, status TEXT NOT NULL,
+    fence TEXT NOT NULL, carry TEXT NOT NULL, tombs TEXT NOT NULL, proposal TEXT,
+    PRIMARY KEY(realm,generation)
+);
+INSERT INTO configs (realm,generation,regions,quorum,mode,status,fence,carry,tombs,proposal)
+    SELECT id,0,regions,quorum,'base','active','{}','{}','{}',NULL FROM windows;
 """
 
 
@@ -84,11 +101,13 @@ def open_ledger(path):
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1):
+    if version not in (0, 1, 2):
         db.close()
         raise LedgerError(f"unsupported ledger schema {version}")
     if version == 0:
-        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
+        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=2; COMMIT;")
+    elif version == 1:
+        db.executescript("BEGIN IMMEDIATE;\n" + MIGRATION_2 + "\nPRAGMA user_version=2; COMMIT;")
     return db
 
 
@@ -107,14 +126,29 @@ def first(db, sql, *args):
     return db.execute(sql, args).fetchone()
 
 
+def pending_regions(db, realm):
+    """Regions named by the next-generation config contract that is still pending takeover."""
+    active = first(db, "SELECT generation FROM configs WHERE realm=? AND status='active'", realm)
+    if active is None:
+        return set()
+    found = set()
+    for row in db.execute("SELECT body FROM facts WHERE realm=? AND kind='config'", (realm,)):
+        body = json.loads(row["body"])
+        if body.get("generation") == active["generation"] + 1:
+            found.update(body.get("regions", ()))
+    return found
+
+
 def window(db, realm, *regions):
     record = first(db, "SELECT * FROM windows WHERE id=?", label(realm))
     if record is None:
         raise LedgerError("unknown directory realm")
     allowed = json.loads(record["regions"])
-    for region in regions:
-        if label(region) not in allowed:
-            raise LedgerError(f"unknown region {region}")
+    if regions:
+        incoming = pending_regions(db, realm)
+        for region in regions:
+            if label(region) not in allowed and region not in incoming:
+                raise LedgerError(f"unknown region {region}")
     return record
 
 
