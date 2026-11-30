@@ -20,7 +20,7 @@ python -B -m service_merge --db harbor.sqlite catalog lookup check-signal '{"rea
 | 入口 | 操作 | 持久化对象 |
 | --- | --- | --- |
 | `leases` | `realm`, `propose`, `vote`, `advance`, `check` | 区域成员、逻辑时钟、租约提案与区域证词 |
-| `regional` | `announce`, `withdraw`, `witness`, `exchange`, `frontier`, `inspect` | 广告分支、指明适用对象的墓碑、区域见证、各副本已见证据和传播回执 |
+| `regional` | `announce`, `withdraw`, `witness`, `witness-batch`, `exchange`, `frontier`, `inspect` | 广告分支、指明适用对象的墓碑、区域见证、各副本已见证据和传播回执 |
 | `catalog` | `charter`, `reconcile`, `lookup` | 独立发布约定、每观察区的封存目录版本与别名索引 |
 
 ## 所有权和副本视角
@@ -33,7 +33,9 @@ python -B -m service_merge --db harbor.sqlite catalog lookup check-signal '{"rea
 
 广告带稳定服务键、槽位、授予它的租约和可选父广告列表。因果祖先退居历史，独立并行头一起等待调解。同值广告可以折叠，同时保留全部来源。统一目录隔离地址等业务内容不同的并行头；经过独立批准的区域目录可发布各区合格的限定身份。
 
-`withdraw` 只作用于明确列出的广告和其祖先。`witness` 要求签发区实际知道该墓碑及其完整祖先。多数背书的墓碑仍不能自动覆盖并发的未指定头；这种情况返回 `withdrawal_conflict`。重新启用需要当前合法所有者、准确的最大墓碑集合和每个墓碑各自的多数见证。若还存在未覆的并行头，须明确接纳该分支为父记录或先撤销它。重新启用所用见证是新广告的因果依赖。运营人员更换所有者不会清除墓碑围栏。
+`withdraw` 只作用于明确列出的广告和其祖先。`witness` 要求签发区实际知道该墓碑及其完整祖先。`witness-batch` 以一条事实声明签发区当时实际知道、且祖先齐全的最多 32 个明确墓碑，并把这些墓碑全部列为自身因果依赖；缺任一墓碑或祖先时批次不能传播完整，接收区保持因果缺口。同一区域对同一墓碑仍只算一票，无论它来自单条见证、批次还是两者的重复，批次人数不会乘成每个墓碑的多数。多数背书的墓碑仍不能自动覆盖并发的未指定头；这种情况返回 `withdrawal_conflict`。
+
+重新启用需要当前合法所有者、准确的最大墓碑集合，以及 `confirmation` 指定的退休确认：`per-tomb`（默认，逐墓碑各自多数，可分别来自不同地区）或 `common-frontier`（同一组多数地区共同见证完整前沿）。逐墓碑多数不蕴含共同前沿多数；三个地区多数为 2 时，T1 由 A、B 见证而 T2 由 B、C 见证满足前者、不满足后者。`inspect` 分别报告 `confirmations.per-tomb` 与 `confirmations.common-frontier` 以及共同地区 `common`，不把集合并集或统一人数当作任一承诺。若还存在未覆的并行头，须明确接纳该分支为父记录或先撤销它。重新启用所用见证（含批次事实）是新广告的因果依赖。服务凭旧批次恢复后，新墓碑或未覆盖的并行头会重新阻断恢复；旧批次只证明其声明的集合，不会因服务名相同而覆盖新撤销。运营人员更换所有者不会清除墓碑围栏。
 
 ## 发布和复验
 

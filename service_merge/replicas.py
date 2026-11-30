@@ -38,6 +38,8 @@ def dependencies(fact):
             return [body["lease"], *body["targets"]]
         case "witness":
             return [body["tomb"]]
+        case "witness-batch":
+            return list(body["tombs"])
         case _:
             return []
 

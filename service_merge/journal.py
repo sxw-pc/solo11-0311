@@ -12,7 +12,8 @@ LANES = {
     "leases": {"realm": leases.create_realm, "advance": leases.advance, "propose": leases.propose,
                "vote": leases.vote, "check": leases.check},
     "regional": {"announce": advertisements.advertisement, "withdraw": advertisements.withdraw,
-                 "witness": advertisements.witness, "inspect": advertisements.inspect,
+                 "witness": advertisements.witness, "witness-batch": advertisements.witness_batch,
+                 "inspect": advertisements.inspect,
                  "exchange": replicas.replicate, "frontier": replicas.frontier},
     "catalog": {"charter": catalog.charter, "reconcile": catalog.reconcile, "lookup": catalog.lookup},
 }
