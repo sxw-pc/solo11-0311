@@ -1,12 +1,12 @@
 import json
 from collections import defaultdict
 
-from . import advertisements, leases, replicas
+from . import advertisements, clocks, leases, replicas
 from .store import LedgerError, digest, first, label, labels, packed, tick, window
 
 
 def charter(db, event, realm, contract, publisher, consumer, agreed_consumer,
-            mode, regions=None, regional_approvals=None):
+            mode, regions=None, regional_approvals=None, evidence="independent"):
     scope = window(db, realm)
     for person in (contract, publisher, consumer, agreed_consumer):
         label(person)
@@ -14,6 +14,8 @@ def charter(db, event, realm, contract, publisher, consumer, agreed_consumer,
         return {"status": "consumer_approval_missing"}
     if mode not in ("unified", "regional"):
         raise LedgerError("unknown publication contract")
+    if evidence not in clocks.CONTRACTS:
+        raise LedgerError("unknown evidence contract")
     spans = sorted(labels([] if regions is None else regions, 9))
     approvals = sorted(labels([] if regional_approvals is None else regional_approvals, 9))
     if mode == "regional":
@@ -25,8 +27,9 @@ def charter(db, event, realm, contract, publisher, consumer, agreed_consumer,
     if first(db, "SELECT 1 FROM charters WHERE id=?", contract):
         return {"status": "contract_immutable"}
     normalized = packed(spans) if mode == "regional" else scope["regions"]
-    db.execute("INSERT INTO charters VALUES (?,?,?,?,?,?)", (contract, realm, publisher, consumer, mode, normalized))
-    return {"status": "contract_approved", "contract": contract, "mode": mode}
+    db.execute("INSERT INTO charters VALUES (?,?,?,?,?,?,?)",
+               (contract, realm, publisher, consumer, mode, normalized, evidence))
+    return {"status": "contract_approved", "contract": contract, "mode": mode, "evidence": evidence}
 
 
 def edition_contract(db, realm, contract, consumer):
@@ -60,16 +63,46 @@ def merge_slot(realm, service, slot, resolution, mode, allowed):
     return (records, reason)
 
 
+def _proof_scope(authority):
+    """Extract the durable proof scope carried by an owned/expired verdict.
+
+    The saved edition keeps the intervals that were legal at publication time,
+    so a later clock advance or calibration expiry cannot rewrite history into
+    looking currently valid — nor can an old edition pretend to be current.
+    """
+    proof = authority.get("proof")
+    if not proof:
+        return None
+    return {
+        "policy": proof.get("policy"),
+        "observer": proof.get("observer"),
+        "issuer": proof.get("issuer"),
+        "state": proof.get("state"),
+        "observer_true_interval": proof.get("observer_true_interval"),
+        "validity_true_window": proof.get("validity_true_window"),
+        "issuer_reading_interval": proof.get("issuer_reading_interval"),
+        "lease_window": proof.get("lease_window"),
+        "offset_bounds": proof.get("offset_bounds"),
+        "evidence": proof.get("evidence"),
+    }
+
+
 def materialize(db, realm, observer, membership, contract):
     known = replicas.visible(db, realm, observer)
     services = defaultdict(dict)
     for key, fact in known.items():
         services[fact["service"]][key] = fact
+    # Pre-clock-domain contracts ("legacy") take the conservative independent
+    # route once a domain exists; without a domain there is no prover anyway.
+    policy = "independent" if contract["evidence"] == "legacy" else contract["evidence"]
+    prover = leases.clock_prover(db, realm, observer, contract["evidence"])
     directory, records, indexed = {}, [], defaultdict(set)
     allowed = set(json.loads(contract["regions"]))
     for service in sorted(services):
         view = services[service]
-        authority = leases.verdict(view, service, membership["moment"], membership["quorum"])
+        authority = leases.verdict(view, service, membership["moment"], membership["quorum"], prover)
+        if prover is not None and authority.get("proof") is not None:
+            authority = {**authority, "proof_scope": _proof_scope(authority)}
         slots = sorted({f["body"]["slot"] for f in view.values() if f["kind"] in ("ad", "tomb")})
         decisions = {}
         for slot in slots:
@@ -84,7 +117,8 @@ def materialize(db, realm, observer, membership, contract):
         directory[service] = {"authority": authority, "slots": decisions}
     aliases = {key: sorted(values) for key, values in sorted(indexed.items())}
     return {"realm": realm, "observer": observer, "contract": contract["id"], "mode": contract["mode"],
-            "services": directory, "records": records, "alias_conflicts": sorted(k for k, v in aliases.items() if len(v) > 1)}, aliases
+            "evidence_contract": policy, "services": directory, "records": records,
+            "alias_conflicts": sorted(k for k, v in aliases.items() if len(v) > 1)}, aliases
 
 
 def reconcile(db, event, realm, observer, contract, consumer):

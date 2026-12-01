@@ -78,17 +78,39 @@ CREATE TABLE IF NOT EXISTS commands (
 );
 """
 
+CLOCK_SCHEMA = """
+CREATE TABLE IF NOT EXISTS clock_domains (
+    realm TEXT PRIMARY KEY REFERENCES windows(id), sites TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS site_clocks (
+    realm TEXT NOT NULL REFERENCES windows(id), site TEXT NOT NULL,
+    reading INTEGER NOT NULL, PRIMARY KEY(realm, site)
+);
+CREATE TABLE IF NOT EXISTS calibrations (
+    id TEXT PRIMARY KEY, realm TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL,
+    site TEXT, sites TEXT, lo INTEGER, hi INTEGER, difference INTEGER, drift INTEGER NOT NULL,
+    valid_from INTEGER NOT NULL, valid_until INTEGER NOT NULL, correlation_group TEXT,
+    samples TEXT, superseded INTEGER NOT NULL DEFAULT 0
+);
+"""
+
 
 def open_ledger(path):
     db = sqlite3.connect(path, isolation_level=None, timeout=12)
     db.row_factory = sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1):
+    if version not in (0, 1, 2):
         db.close()
         raise LedgerError(f"unsupported ledger schema {version}")
     if version == 0:
-        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
+        db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + CLOCK_SCHEMA
+                         + "ALTER TABLE charters ADD COLUMN evidence TEXT NOT NULL DEFAULT 'legacy';\n"
+                         + "PRAGMA user_version=2; COMMIT;")
+    elif version == 1:
+        db.executescript("BEGIN IMMEDIATE;\n" + CLOCK_SCHEMA
+                         + "ALTER TABLE charters ADD COLUMN evidence TEXT NOT NULL DEFAULT 'legacy';\n"
+                         + "PRAGMA user_version=2; COMMIT;")
     return db
 
 

@@ -33,11 +33,12 @@ def witnesses(view, tombs):
     return {tomb: found[tomb] for tomb in sorted(tombs)}
 
 
-def prepare(db, realm, region, service, lease, owner, slot):
+def prepare(db, realm, region, service, lease, owner, slot, policy="independent"):
     charter = window(db, realm, region)
     label(slot)
     view = replicas.visible(db, realm, region, label(service))
-    return charter, view, leases.authorizes(view, charter, service, lease, owner)
+    prover = leases.clock_prover(db, realm, region, policy)
+    return charter, view, leases.authorizes(view, charter, service, lease, owner, prover)
 
 
 def coverage(view, slot):
@@ -48,10 +49,10 @@ def coverage(view, slot):
 
 
 def advertisement(db, event, realm, region, service, slot, lease, owner, address, aliases, weight,
-                  parents=None, restore=None):
+                  parents=None, restore=None, policy="independent"):
     old = labels([] if parents is None else parents)
     payload = {"address": label(address), "aliases": sorted(labels(aliases, 16)), "weight": tick(weight, 1, 100)}
-    charter, view, granted = prepare(db, realm, region, service, lease, owner, slot)
+    charter, view, granted = prepare(db, realm, region, service, lease, owner, slot, policy)
     if not granted:
         return {"status": "lease_not_authorized"}
     tombs, ads, gaps = coverage(view, slot)
@@ -88,11 +89,11 @@ def advertisement(db, event, realm, region, service, slot, lease, owner, address
     return {"status": result, **replicas.add_fact(db, event, realm, region, "ad", service, body)}
 
 
-def withdraw(db, event, realm, region, service, slot, lease, owner, targets):
+def withdraw(db, event, realm, region, service, slot, lease, owner, targets, policy="independent"):
     selected = labels(targets)
     if not selected:
         raise LedgerError("withdrawal must name at least one advertisement")
-    _, view, granted = prepare(db, realm, region, service, lease, owner, slot)
+    _, view, granted = prepare(db, realm, region, service, lease, owner, slot, policy)
     if not granted:
         return {"status": "lease_not_authorized"}
     _, ads, gaps = coverage(view, slot)
@@ -120,10 +121,12 @@ def witness(db, event, realm, region, tomb):
             **replicas.add_fact(db, event, realm, region, "witness", current["service"], {"tomb": tomb})}
 
 
-def inspect(db, event, realm, observer, service, slot):
+def inspect(db, event, realm, observer, service, slot, policy="independent"):
     charter = window(db, realm, observer)
     view = replicas.visible(db, realm, observer, label(service))
-    return resolve_slot(view, label(slot), leases.verdict(view, service, charter["moment"], charter["quorum"]),
+    prover = leases.clock_prover(db, realm, observer, policy)
+    return resolve_slot(view, label(slot),
+                        leases.verdict(view, service, charter["moment"], charter["quorum"], prover),
                         charter["quorum"])
 
 

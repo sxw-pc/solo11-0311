@@ -4,13 +4,15 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from . import advertisements, catalog, leases, replicas
+from . import advertisements, catalog, clocks, leases, replicas
 from .store import LedgerError, atomic, first, label, open_ledger, packed, state
 
 
 LANES = {
     "leases": {"realm": leases.create_realm, "advance": leases.advance, "propose": leases.propose,
                "vote": leases.vote, "check": leases.check},
+    "clocks": {"domain": clocks.define_domain, "tick": clocks.advance_site,
+               "envelope": clocks.add_envelope, "joint": clocks.add_joint},
     "regional": {"announce": advertisements.advertisement, "withdraw": advertisements.withdraw,
                  "witness": advertisements.witness, "inspect": advertisements.inspect,
                  "exchange": replicas.replicate, "frontier": replicas.frontier},
